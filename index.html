@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Trò Chơi Hóa Học: Nhận Diện Khuôn Mặt</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- MediaPipe Libraries -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+    
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden;
+            background-color: #1a202c;
+            color: white;
+        }
+
+        /* Lật ngược video để giống như soi gương */
+        .mirrored {
+            transform: scaleX(-1);
+        }
+
+        .option-card {
+            transition: all 0.3s ease;
+        }
+
+        .progress-bar {
+            transition: width 0.1s linear;
+        }
+
+        /* Hiệu ứng ngôi sao */
+        @keyframes star-fall {
+            0% { transform: translateY(-10vh) scale(0) rotate(0deg); opacity: 1; }
+            50% { transform: translateY(50vh) scale(1.5) rotate(180deg); opacity: 1; }
+            100% { transform: translateY(110vh) scale(1) rotate(360deg); opacity: 0; }
+        }
+
+        .star {
+            position: absolute;
+            font-size: 2rem;
+            animation: star-fall linear forwards;
+            z-index: 50;
+            pointer-events: none;
+        }
+
+        /* Hiệu ứng pop up thông báo */
+        @keyframes popup {
+            0% { transform: scale(0.5); opacity: 0; }
+            50% { transform: scale(1.1); opacity: 1; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+
+        .animate-popup {
+            animation: popup 0.5s ease-out forwards;
+        }
+        
+        .glass-panel {
+            background: rgba(17, 24, 39, 0.7);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+    </style>
+</head>
+<body class="h-screen w-screen flex items-center justify-center relative">
+
+    <!-- Nhạc nền -->
+    <audio id="bgMusic" loop preload="auto">
+        <source src="https://cdn.pixabay.com/audio/2022/03/15/audio_731477755d.mp3" type="audio/mpeg">
+    </audio>
+
+    <!-- Video feed and Canvas cho Face Mesh -->
+    <div class="absolute inset-0 z-0 overflow-hidden">
+        <video id="webcam" class="hidden" autoplay playsinline></video>
+        <canvas id="output_canvas" class="w-full h-full object-cover mirrored opacity-40"></canvas>
+    </div>
+
+    <!-- Màn hình Bắt đầu -->
+    <div id="startScreen" class="absolute inset-0 z-50 flex flex-col items-center justify-center bg-gray-900 bg-opacity-90">
+        <div class="glass-panel p-8 rounded-2xl max-w-2xl text-center shadow-2xl">
+            <h1 class="text-4xl md:text-5xl font-bold text-blue-400 mb-6 drop-shadow-lg">Trò Chơi Hóa Học<br><span class="text-2xl text-white">Tương Tác Khuôn Mặt</span></h1>
+            <p class="text-lg text-gray-300 mb-8 line-clamp-4">
+                Luật chơi:<br>
+                1. Hệ thống sẽ theo dõi khuôn mặt của bạn qua Camera.<br>
+                2. Sẽ có 5 câu hỏi, mỗi câu có 15 giây đếm ngược.<br>
+                3. <span class="text-yellow-400 font-bold">Nghiêng đầu sang TRÁI</span> để chọn đáp án bên trái.<br>
+                4. <span class="text-yellow-400 font-bold">Nghiêng đầu sang PHẢI</span> để chọn đáp án bên phải.<br>
+                Hãy giữ nghiêng đầu trong 1 giây để xác nhận.
+            </p>
+            <button id="startBtn" class="px-8 py-4 bg-gradient-to-r from-blue-500 to-purple-600 rounded-full text-xl font-bold hover:scale-105 transition-transform shadow-lg shadow-blue-500/50">
+                Cấp Quyền Camera & Bắt Đầu
+            </button>
+            <p id="loadingText" class="text-yellow-400 mt-4 hidden animate-pulse">Đang tải mô hình AI, vui lòng chờ...</p>
+        </div>
+    </div>
+
+    <!-- Container hiệu ứng Ngôi sao -->
+    <div id="starsContainer" class="absolute inset-0 overflow-hidden pointer-events-none z-40"></div>
+
+    <!-- Màn hình Trò chơi chính -->
+    <div id="gameScreen" class="absolute inset-0 z-10 hidden flex-col justify-between p-4 md:p-10">
+        
+        <!-- Header: Số câu & Thời gian -->
+        <div class="flex justify-between items-center w-full max-w-6xl mx-auto glass-panel p-4 rounded-xl">
+            <div class="text-2xl font-bold text-blue-400">Câu: <span id="questionNum">1</span>/5</div>
+            <div class="flex items-center gap-3">
+                <div class="text-gray-300">Thời gian:</div>
+                <div class="w-16 h-16 rounded-full border-4 border-yellow-400 flex items-center justify-center text-2xl font-bold shadow-[0_0_15px_rgba(250,204,21,0.5)]">
+                    <span id="timerDisplay">15</span>
+                </div>
+            </div>
+            <div class="text-xl font-bold text-green-400">Điểm: <span id="scoreDisplay">0</span></div>
+        </div>
+
+        <!-- Câu hỏi -->
+        <div class="w-full max-w-5xl mx-auto my-8">
+            <div class="glass-panel p-8 md:p-12 rounded-3xl text-center shadow-2xl">
+                <h2 id="questionText" class="text-3xl md:text-5xl font-bold leading-tight">Đang tải câu hỏi...</h2>
+            </div>
+        </div>
+
+        <!-- Các lựa chọn (Trái / Phải) -->
+        <div class="w-full max-w-6xl mx-auto flex justify-between items-end gap-8 pb-8 h-48">
+            
+            <!-- Lựa chọn Trái -->
+            <div class="w-1/2 relative h-full flex flex-col justify-end">
+                <div id="leftOptionBox" class="option-card border-4 border-blue-500 bg-blue-900/60 rounded-2xl p-6 text-center shadow-[0_0_30px_rgba(59,130,246,0.4)] z-10 relative overflow-hidden flex-1 flex items-center justify-center">
+                    <span id="leftOptionText" class="text-3xl md:text-5xl font-bold relative z-10">Option A</span>
+                    
+                    <!-- Thanh tiến trình ẩn bên dưới -->
+                    <div class="absolute bottom-0 left-0 h-full bg-blue-500/50 progress-bar z-0" style="width: 0%" id="leftProgress"></div>
+                </div>
+                <div class="text-center mt-4 text-blue-400 font-bold uppercase tracking-widest flex justify-center items-center gap-2">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"></path></svg>
+                    Nghiêng Trái
+                </div>
+            </div>
+
+            <!-- Lựa chọn Phải -->
+            <div class="w-1/2 relative h-full flex flex-col justify-end">
+                <div id="rightOptionBox" class="option-card border-4 border-purple-500 bg-purple-900/60 rounded-2xl p-6 text-center shadow-[0_0_30px_rgba(168,85,247,0.4)] z-10 relative overflow-hidden flex-1 flex items-center justify-center">
+                    <span id="rightOptionText" class="text-3xl md:text-5xl font-bold relative z-10">Option B</span>
+                    
+                    <!-- Thanh tiến trình ẩn bên dưới -->
+                    <div class="absolute bottom-0 right-0 h-full bg-purple-500/50 progress-bar z-0" style="width: 0%" id="rightProgress"></div>
+                </div>
+                <div class="text-center mt-4 text-purple-400 font-bold uppercase tracking-widest flex justify-center items-center gap-2">
+                    Nghiêng Phải
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"></path></svg>
+                </div>
+            </div>
+
+        </div>
+
+    </div>
+
+    <!-- Màn hình Thông báo Kết quả Câu hỏi (Pop-up) -->
+    <div id="feedbackScreen" class="absolute inset-0 z-40 hidden items-center justify-center bg-black/50 backdrop-blur-sm">
+        <div id="feedbackCard" class="glass-panel p-10 rounded-3xl text-center transform scale-0 border-4">
+            <h2 id="feedbackText" class="text-4xl md:text-5xl font-bold mb-4">Chính xác!</h2>
+            <p id="feedbackSubText" class="text-xl text-gray-200">Chuẩn bị sang câu tiếp theo...</p>
+        </div>
+    </div>
+
+    <!-- Màn hình Kết thúc -->
+    <div id="endScreen" class="absolute inset-0 z-50 hidden flex-col items-center justify-center bg-gray-900 bg-opacity-95">
+        <div class="glass-panel p-10 rounded-3xl text-center shadow-2xl max-w-2xl border border-yellow-500/30">
+            <h1 class="text-5xl font-bold text-yellow-400 mb-6 drop-shadow-[0_0_10px_rgba(250,204,21,0.8)]">Hoàn Thành Trò Chơi!</h1>
+            <p class="text-2xl text-white mb-4">Bạn đã trả lời đúng:</p>
+            <div class="text-6xl font-bold text-blue-400 mb-8"><span id="finalScore">0</span> / 5</div>
+            <button onclick="location.reload()" class="px-8 py-4 bg-gradient-to-r from-green-500 to-teal-500 rounded-full text-xl font-bold hover:scale-105 transition-transform shadow-lg">
+                Chơi Lại Ngay
+            </button>
+        </div>
+    </div>
+
+    <script>
+        // Dữ liệu câu hỏi
+        const questions = [
+            {
+                q: "Chất nào sau đây là oxide?",
+                options: ["NO<sub>2</sub>", "HNO<sub>3</sub>"],
+                correct: 0 // Trái
+            },
+            {
+                q: "Oxide nào sau đây là oxide acid?",
+                options: ["Na<sub>2</sub>O", "CO<sub>2</sub>"],
+                correct: 1 // Phải
+            },
+            {
+                q: "Cho các oxide sau: CuO, K<sub>2</sub>O, NO, SO<sub>2</sub>, số oxide base là",
+                options: ["1", "2"],
+                correct: 1 // Phải
+            },
+            {
+                q: "Việc gia tăng lượng oxide nào sau đây trong không khí là nguyên nhân chính làm Trái Đất nóng lên?",
+                options: ["CO<sub>2</sub>", "SO<sub>2</sub>"],
+                correct: 0 // Trái
+            },
+            {
+                q: "Oxide tác dụng với dung dịch kiềm tạo thành muối và nước là:",
+                options: ["oxide base", "oxide acid"],
+                correct: 1 // Phải
+            }
+        ];
+
+        // Biến trạng thái trò chơi
+        let currentQuestionIndex = 0;
+        let score = 0;
+        let gameState = 'START'; // START, PLAYING, FEEDBACK, END
+        let timeLeft = 15;
+        let timerInterval;
+
+        // Biến xử lý nghiêng đầu
+        let tiltProgressLeft = 0;
+        let tiltProgressRight = 0;
+        const TILT_THRESHOLD = 0.035; // Độ lệch trục Y giữa 2 mắt
+        const PROGRESS_SPEED = 4;     // Tốc độ lấp đầy thanh chọn (frames)
+
+        // Các thành phần DOM
+        const webcamElement = document.getElementById('webcam');
+        const canvasElement = document.getElementById('output_canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const startScreen = document.getElementById('startScreen');
+        const gameScreen = document.getElementById('gameScreen');
+        const feedbackScreen = document.getElementById('feedbackScreen');
+        const endScreen = document.getElementById('endScreen');
+        const bgMusic = document.getElementById('bgMusic');
+
+        // Khởi tạo MediaPipe Face Mesh
+        const faceMesh = new FaceMesh({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`;
+        }});
+
+        faceMesh.setOptions({
+            maxNumFaces: 1,
+            refineLandmarks: false,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        faceMesh.onResults(onResults);
+
+        // Xử lý khi bấm nút Bắt Đầu
+        document.getElementById('startBtn').addEventListener('click', async () => {
+            document.getElementById('startBtn').classList.add('hidden');
+            document.getElementById('loadingText').classList.remove('hidden');
+
+            try {
+                // Bật nhạc
+                bgMusic.volume = 0.5;
+                bgMusic.play().catch(e => console.log("Trình duyệt chặn autoplay audio"));
+
+                // Khởi động Camera
+                const camera = new Camera(webcamElement, {
+                    onFrame: async () => {
+                        await faceMesh.send({image: webcamElement});
+                    },
+                    width: 1280,
+                    height: 720
+                });
+                await camera.start();
+
+                // Chuẩn bị Canvas
+                canvasElement.width = 1280;
+                canvasElement.height = 720;
+
+                // Ẩn màn hình chờ, Bắt đầu Game
+                startScreen.classList.add('hidden');
+                gameScreen.classList.remove('hidden');
+                gameScreen.classList.add('flex');
+                
+                loadQuestion();
+
+            } catch (error) {
+                alert("Không thể truy cập camera. Vui lòng cấp quyền camera cho trình duyệt để chơi game.");
+                console.error(error);
+                document.getElementById('startBtn').classList.remove('hidden');
+                document.getElementById('loadingText').classList.add('hidden');
+            }
+        });
+
+        // Tải câu hỏi
+        function loadQuestion() {
+            if(currentQuestionIndex >= questions.length) {
+                endGame();
+                return;
+            }
+
+            gameState = 'PLAYING';
+            tiltProgressLeft = 0;
+            tiltProgressRight = 0;
+            updateProgressBars();
+
+            const q = questions[currentQuestionIndex];
+            document.getElementById('questionNum').innerText = currentQuestionIndex + 1;
+            document.getElementById('questionText').innerHTML = q.q;
+            document.getElementById('leftOptionText').innerHTML = q.options[0];
+            document.getElementById('rightOptionText').innerHTML = q.options[1];
+
+            // Reset CSS styles
+            document.getElementById('leftOptionBox').classList.remove('scale-110', 'border-yellow-400');
+            document.getElementById('rightOptionBox').classList.remove('scale-110', 'border-yellow-400');
+
+            // Cài đặt Timer
+            timeLeft = 15;
+            document.getElementById('timerDisplay').innerText = timeLeft;
+            clearInterval(timerInterval);
+            timerInterval = setInterval(() => {
+                if(gameState !== 'PLAYING') return;
+                timeLeft--;
+                document.getElementById('timerDisplay').innerText = timeLeft;
+                
+                if(timeLeft <= 0) {
+                    clearInterval(timerInterval);
+                    handleAnswer(-1); // Hết giờ -> Sai
+                }
+            }, 1000);
+        }
+
+        // Logic xử lý khung hình Camera & Nhận diện Face
+        function onResults(results) {
+            // Vẽ landmarks lên canvas để làm hiệu ứng
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+            
+            if (results.multiFaceLandmarks && gameState === 'PLAYING') {
+                const landmarks = results.multiFaceLandmarks[0];
+                
+                // Vẽ khung mặt đơn giản (hiệu ứng công nghệ)
+                canvasCtx.fillStyle = 'rgba(0, 255, 255, 0.5)';
+                for(let i=0; i<landmarks.length; i+=5) {
+                    canvasCtx.beginPath();
+                    canvasCtx.arc(landmarks[i].x * canvasElement.width, landmarks[i].y * canvasElement.height, 1, 0, 2 * Math.PI);
+                    canvasCtx.fill();
+                }
+
+                // Điểm Mắt trái và Mắt phải của người dùng (từ góc nhìn Camera)
+                // Lưu ý: Màn hình đang mirror, nên ta tính nghiêng dựa vào toạ độ Y
+                const leftEye = landmarks[33];   // Mắt phải của người, nằm bên trái ảnh gốc
+                const rightEye = landmarks[263]; // Mắt trái của người, nằm bên phải ảnh gốc
+
+                // dy > 0: Nghiêng sang trái của màn hình (người dùng nghiêng vai trái)
+                // dy < 0: Nghiêng sang phải của màn hình (người dùng nghiêng vai phải)
+                const dy = rightEye.y - leftEye.y;
+
+                if (dy > TILT_THRESHOLD) {
+                    // Đang nghiêng TRÁI màn hình
+                    tiltProgressLeft += PROGRESS_SPEED;
+                    tiltProgressRight = Math.max(0, tiltProgressRight - PROGRESS_SPEED * 2);
+                    document.getElementById('leftOptionBox').classList.add('scale-105');
+                } else if (dy < -TILT_THRESHOLD) {
+                    // Đang nghiêng PHẢI màn hình
+                    tiltProgressRight += PROGRESS_SPEED;
+                    tiltProgressLeft = Math.max(0, tiltProgressLeft - PROGRESS_SPEED * 2);
+                    document.getElementById('rightOptionBox').classList.add('scale-105');
+                } else {
+                    // Trạng thái cân bằng
+                    tiltProgressLeft = Math.max(0, tiltProgressLeft - PROGRESS_SPEED);
+                    tiltProgressRight = Math.max(0, tiltProgressRight - PROGRESS_SPEED);
+                    document.getElementById('leftOptionBox').classList.remove('scale-105');
+                    document.getElementById('rightOptionBox').classList.remove('scale-105');
+                }
+
+                // Giới hạn max là 100
+                tiltProgressLeft = Math.min(100, tiltProgressLeft);
+                tiltProgressRight = Math.min(100, tiltProgressRight);
+
+                updateProgressBars();
+
+                // Xác nhận chọn đáp án
+                if (tiltProgressLeft >= 100) {
+                    handleAnswer(0);
+                } else if (tiltProgressRight >= 100) {
+                    handleAnswer(1);
+                }
+            }
+            canvasCtx.restore();
+        }
+
+        // Cập nhật giao diện thanh tiến trình chọn
+        function updateProgressBars() {
+            document.getElementById('leftProgress').style.width = `${tiltProgressLeft}%`;
+            document.getElementById('rightProgress').style.width = `${tiltProgressRight}%`;
+        }
+
+        // Xử lý khi đã chốt đáp án
+        function handleAnswer(selectedIndex) {
+            gameState = 'FEEDBACK';
+            clearInterval(timerInterval);
+            
+            const q = questions[currentQuestionIndex];
+            const isCorrect = selectedIndex === q.correct;
+            
+            // Highlight đáp án đã chọn
+            if(selectedIndex === 0) document.getElementById('leftOptionBox').classList.add('border-yellow-400', 'scale-110');
+            if(selectedIndex === 1) document.getElementById('rightOptionBox').classList.add('border-yellow-400', 'scale-110');
+
+            // Cập nhật điểm và giao diện Pop-up
+            const feedbackCard = document.getElementById('feedbackCard');
+            const feedbackText = document.getElementById('feedbackText');
+            
+            feedbackScreen.classList.remove('hidden');
+            feedbackScreen.classList.add('flex');
+            feedbackCard.classList.remove('animate-popup');
+            
+            // Force reflow
+            void feedbackCard.offsetWidth;
+            feedbackCard.classList.add('animate-popup');
+
+            if(isCorrect) {
+                score++;
+                document.getElementById('scoreDisplay').innerText = score;
+                feedbackText.innerText = "Xin chúc mừng bạn câu trả lời chính xác!";
+                feedbackText.className = "text-3xl md:text-5xl font-bold mb-4 text-green-400";
+                feedbackCard.style.borderColor = "#4ade80";
+                createStars();
+            } else {
+                if(selectedIndex === -1) {
+                    feedbackText.innerText = "Hết giờ! Rất tiếc câu trả lời chưa đúng.";
+                } else {
+                    feedbackText.innerText = "Rất tiếc câu trả lời chưa đúng.";
+                }
+                feedbackText.className = "text-3xl md:text-5xl font-bold mb-4 text-red-500";
+                feedbackCard.style.borderColor = "#ef4444";
+            }
+
+            // Chuyển câu sau 3 giây
+            setTimeout(() => {
+                feedbackScreen.classList.add('hidden');
+                feedbackScreen.classList.remove('flex');
+                currentQuestionIndex++;
+                loadQuestion();
+            }, 3000);
+        }
+
+        // Sinh hiệu ứng ngôi sao vàng rơi
+        function createStars() {
+            const container = document.getElementById('starsContainer');
+            for(let i = 0; i < 40; i++) {
+                const star = document.createElement('div');
+                star.innerHTML = '⭐';
+                star.className = 'star';
+                star.style.left = `${Math.random() * 100}vw`;
+                star.style.animationDuration = `${Math.random() * 2 + 1.5}s`;
+                star.style.animationDelay = `${Math.random() * 0.5}s`;
+                container.appendChild(star);
+                
+                // Dọn dẹp DOM
+                setTimeout(() => {
+                    star.remove();
+                }, 3500);
+            }
+        }
+
+        // Kết thúc trò chơi
+        function endGame() {
+            gameState = 'END';
+            gameScreen.classList.add('hidden');
+            gameScreen.classList.remove('flex');
+            endScreen.classList.remove('hidden');
+            endScreen.classList.add('flex');
+            document.getElementById('finalScore').innerText = score;
+            
+            // Dừng nhạc
+            bgMusic.pause();
+        }
+    </script>
+</body>
+</html>
